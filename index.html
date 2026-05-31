@@ -63,7 +63,8 @@ const FRAME_R  = R * 0.025;       // dark strut thickness
 
 // ---- renderer ---------------------------------------------------------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const PR = Math.min(devicePixelRatio, 2);   // full resolution -> crisp, no edge flicker
+renderer.setPixelRatio(PR);
 renderer.setSize(innerWidth, innerHeight);
 document.body.appendChild(renderer.domElement);
 
@@ -106,6 +107,7 @@ const frag = /* glsl */`
   uniform int   uBounces;    // reflection count
   uniform float uRetention;  // intensity kept per bounce
   uniform vec3  uN[20];      // icosahedron face normals (computed from the geometry)
+  uniform int   uAdj[60];    // 3 edge-neighbour face indices per face (for edge distance)
 
   void main() {
     vec3 p = vLocalPos;                  // start on the entry face
@@ -113,7 +115,7 @@ const frag = /* glsl */`
     vec3 col = vec3(0.0);
     float atten = 1.0;
 
-    for (int b = 0; b < 64; b++) {
+    for (int b = 0; b < 48; b++) {
       if (b >= uBounces) break;
 
       // nearest face plane the ray exits through
@@ -130,11 +132,10 @@ const frag = /* glsl */`
       p += d * tmin;                     // land on the face
 
       // distance to the nearest polyhedron edge at this surface point:
-      // the second-closest plane (an adjacent face) meets this one at an edge
+      // only the hit face's 3 edge-neighbours can form its edges -> check just those
       float secondMax = -1e9;
-      for (int j = 0; j < 20; j++) {
-        if (j == hit) continue;
-        secondMax = max(secondMax, dot(p, uN[j]));
+      for (int k = 0; k < 3; k++) {
+        secondMax = max(secondMax, dot(p, uN[uAdj[hit * 3 + k]]));
       }
       float edgeDist = uRi - secondMax;  // 0 exactly on an edge
       float g = uWidth / (edgeDist + uWidth);
@@ -174,6 +175,16 @@ let inradius = 0;
   inradius /= faceNormals.length;
 }
 
+// each face's 3 edge-neighbours = the 3 faces whose normals are closest in angle
+const adjacency = [];
+for (let i = 0; i < faceNormals.length; i++) {
+  const dots = [];
+  for (let j = 0; j < faceNormals.length; j++)
+    if (i !== j) dots.push([j, faceNormals[i].dot(faceNormals[j])]);
+  dots.sort((p, q) => q[1] - p[1]);
+  adjacency.push(dots[0][0], dots[1][0], dots[2][0]);
+}
+
 const faceMat = new THREE.ShaderMaterial({
   glslVersion: THREE.GLSL3,
   side: THREE.DoubleSide,
@@ -182,10 +193,11 @@ const faceMat = new THREE.ShaderMaterial({
   uniforms: {
     uCamLocal:  { value: new THREE.Vector3() },
     uN:         { value: faceNormals },
+    uAdj:       { value: adjacency },
     uRi:        { value: inradius },
     uWidth:     { value: 0.022 },  // thin lines -> stay distinct instead of merging to white
     uBright:    { value: 1.6 },    // glow
-    uBounces:   { value: 8 },      // reflection depth
+    uBounces:   { value: 10 },     // reflection depth
     uRetention: { value: 0.78 }    // intensity falloff per bounce
   }
 });
@@ -225,12 +237,14 @@ const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.4, 0.1);
 composer.addPass(bloom);
+composer.setPixelRatio(PR);   // render the whole pipeline at the reduced scale
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
   composer.setSize(innerWidth, innerHeight);
+  start();
 });
 
 // ---- control panel: live-tweak the shader uniforms -------------------
@@ -253,9 +267,12 @@ document.querySelectorAll('#panel button').forEach(btn => {
 });
 refreshPanel();
 
+// ---- render loop: runs while the window is focused & visible ----------
 const camLocal = new THREE.Vector3();
-function animate() {
-  requestAnimationFrame(animate);
+let running = false;
+
+function tick() {
+  if (!running) return;
   rig.rotation.y += 0.0015;
   rig.rotation.x += 0.0006;
 
@@ -265,8 +282,22 @@ function animate() {
 
   controls.update();
   composer.render();
+  requestAnimationFrame(tick);
 }
-animate();
+
+function start() {                                      // resume when focused + visible
+  if (!running && document.visibilityState === 'visible' && document.hasFocus()) {
+    running = true;
+    requestAnimationFrame(tick);
+  }
+}
+function stop() { running = false; }                    // pause on blur / hidden tab
+
+addEventListener('focus', start);
+addEventListener('blur', stop);
+document.addEventListener('visibilitychange', () => { document.hidden ? stop() : start(); });
+
+start();
 </script>
 </body>
 </html>
