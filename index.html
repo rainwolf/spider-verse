@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Infinity-Mirror Icosahedron</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #info {
+    position: fixed; left: 12px; bottom: 12px; z-index: 10;
+    font: 12px/1.5 ui-monospace, Menlo, monospace; color: #6cf;
+    opacity: .5; user-select: none; pointer-events: none;
+  }
+  #panel {
+    position: fixed; top: 14px; right: 14px; z-index: 20;
+    font: 12px ui-monospace, Menlo, monospace; color: #bdecff;
+    background: rgba(8,12,16,.72); border: 1px solid rgba(108,204,255,.25);
+    border-radius: 10px; padding: 10px 12px; backdrop-filter: blur(6px); user-select: none;
+  }
+  #panel .title { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: #6cf; opacity: .7; margin-bottom: 8px; }
+  #panel .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 7px 0; }
+  #panel .row > span { opacity: .8; }
+  #panel .ctl { display: flex; align-items: center; gap: 8px; }
+  #panel b { min-width: 36px; text-align: center; font-weight: 600; }
+  #panel button {
+    width: 24px; height: 24px; border-radius: 6px; cursor: pointer;
+    background: rgba(108,204,255,.12); color: #bdecff; border: 1px solid rgba(108,204,255,.35);
+    font-size: 14px; line-height: 1; transition: .12s;
+  }
+  #panel button:hover { background: rgba(108,204,255,.28); }
+  #panel button:active { transform: scale(.92); }
+</style>
+</head>
+<body>
+<div id="info">drag = orbit · scroll = zoom · raymarched infinity-mirror icosahedron</div>
+
+<div id="panel">
+  <div class="title">infinity mirror</div>
+  <div class="row"><span>depth</span>   <div class="ctl"><button data-k="b" data-d="-1">−</button><b id="v-b">0</b><button data-k="b" data-d="1">+</button></div></div>
+  <div class="row"><span>falloff</span> <div class="ctl"><button data-k="r" data-d="-1">−</button><b id="v-r">0</b><button data-k="r" data-d="1">+</button></div></div>
+  <div class="row"><span>glow</span>    <div class="ctl"><button data-k="g" data-d="-1">−</button><b id="v-g">0</b><button data-k="g" data-d="1">+</button></div></div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+const R        = 6;
+const RI       = 0.7946545 * R;   // inradius (face-plane distance from centre)
+const FRAME_R  = R * 0.025;       // dark strut thickness
+
+// ---- renderer ---------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+scene.add(new THREE.HemisphereLight(0x8c9bb0, 0x0a0c10, 0.8)); // lights the dark frame
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 200);
+camera.position.set(2.5, 2, R * 2.6);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 0.4;
+controls.maxDistance = R * 6;
+
+const rig = new THREE.Group();
+scene.add(rig);
+
+// ---- raymarched mirror interior, drawn on the icosahedron faces -------
+const icoGeo = new THREE.IcosahedronGeometry(R, 0);
+
+const vert = /* glsl */`
+  out vec3 vLocalPos;
+  void main() {
+    vLocalPos = position;                       // entry point, icosa-local space
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const frag = /* glsl */`
+  precision highp float;
+  in vec3 vLocalPos;
+  out vec4 fragColor;
+
+  uniform vec3  uCamLocal;   // camera position in icosa-local space
+  uniform float uRi;         // inradius
+  uniform float uWidth;      // edge line half-width
+  uniform float uBright;     // overall brightness
+  uniform int   uBounces;    // reflection count
+  uniform float uRetention;  // intensity kept per bounce
+  uniform vec3  uN[20];      // icosahedron face normals (computed from the geometry)
+
+  void main() {
+    vec3 p = vLocalPos;                  // start on the entry face
+    vec3 d = normalize(p - uCamLocal);   // ray heading into the solid
+    vec3 col = vec3(0.0);
+    float atten = 1.0;
+
+    for (int b = 0; b < 64; b++) {
+      if (b >= uBounces) break;
+
+      // nearest face plane the ray exits through
+      float tmin = 1e9; int hit = -1;
+      for (int i = 0; i < 20; i++) {
+        float dn = dot(d, uN[i]);
+        if (dn > 1e-4) {
+          float t = (uRi - dot(p, uN[i])) / dn;
+          if (t > 1e-3 && t < tmin) { tmin = t; hit = i; }
+        }
+      }
+      if (hit < 0) break;
+
+      p += d * tmin;                     // land on the face
+
+      // distance to the nearest polyhedron edge at this surface point:
+      // the second-closest plane (an adjacent face) meets this one at an edge
+      float secondMax = -1e9;
+      for (int j = 0; j < 20; j++) {
+        if (j == hit) continue;
+        secondMax = max(secondMax, dot(p, uN[j]));
+      }
+      float edgeDist = uRi - secondMax;  // 0 exactly on an edge
+      float g = uWidth / (edgeDist + uWidth);
+      g *= g;                            // sharpen into a thin tube
+
+      // cyan-dominant, subtle per-face colour drift (+ rare warm accents)
+      vec3 drift = 0.5 + 0.5 * cos(vec3(0.0, 0.6, 1.15) + float(hit) * 0.9);
+      vec3 tint  = mix(vec3(0.35, 0.95, 1.0), drift, 0.35);
+
+      col += atten * g * tint;
+
+      d = reflect(d, uN[hit]);           // mirror off the face
+      atten *= uRetention;               // barely lose intensity per bounce
+    }
+
+    col *= uBright;
+    col = col / (1.0 + col);            // Reinhard rolloff: overlaps compress, not clip
+    col = pow(col, vec3(0.85));         // lift mids slightly
+    fragColor = vec4(col, 1.0);
+  }
+`;
+
+// face normals + inradius straight from the geometry (guaranteed to match)
+const faceNormals = [];
+let inradius = 0;
+{
+  const pos = icoGeo.attributes.position;     // non-indexed: 20 faces x 3 verts
+  for (let f = 0; f < pos.count; f += 3) {
+    const v0 = new THREE.Vector3().fromBufferAttribute(pos, f);
+    const v1 = new THREE.Vector3().fromBufferAttribute(pos, f + 1);
+    const v2 = new THREE.Vector3().fromBufferAttribute(pos, f + 2);
+    const c  = v0.add(v1).add(v2).multiplyScalar(1 / 3);
+    const n  = c.clone().normalize();
+    inradius += c.dot(n);
+    faceNormals.push(n);
+  }
+  inradius /= faceNormals.length;
+}
+
+const faceMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  side: THREE.DoubleSide,
+  vertexShader: vert,
+  fragmentShader: frag,
+  uniforms: {
+    uCamLocal:  { value: new THREE.Vector3() },
+    uN:         { value: faceNormals },
+    uRi:        { value: inradius },
+    uWidth:     { value: 0.022 },  // thin lines -> stay distinct instead of merging to white
+    uBright:    { value: 1.6 },    // glow
+    uBounces:   { value: 8 },      // reflection depth
+    uRetention: { value: 0.78 }    // intensity falloff per bounce
+  }
+});
+const faces = new THREE.Mesh(icoGeo, faceMat);
+rig.add(faces);
+
+// ---- dark structural frame on the edges (does not glow) ----------------
+const frameMat = new THREE.MeshStandardMaterial({ color: 0x05070a, roughness: 0.45, metalness: 0.4 });
+const edgeGeo = new THREE.EdgesGeometry(icoGeo);
+const ep = edgeGeo.attributes.position;
+const Y = new THREE.Vector3(0, 1, 0);
+const a = new THREE.Vector3(), b = new THREE.Vector3(), dir = new THREE.Vector3();
+const frame = new THREE.Group();
+
+for (let i = 0; i < ep.count; i += 2) {
+  a.fromBufferAttribute(ep, i);
+  b.fromBufferAttribute(ep, i + 1);
+  dir.subVectors(b, a);
+  const strut = new THREE.Mesh(new THREE.CylinderGeometry(FRAME_R, FRAME_R, dir.length(), 12, 1), frameMat);
+  strut.position.copy(a).add(b).multiplyScalar(0.5);
+  strut.quaternion.setFromUnitVectors(Y, dir.clone().normalize());
+  frame.add(strut);
+}
+const posSet = new Set();
+const jointGeo = new THREE.SphereGeometry(FRAME_R * 1.15, 16, 16);
+for (let i = 0; i < ep.count; i++) {
+  const v = new THREE.Vector3().fromBufferAttribute(ep, i);
+  const key = v.toArray().map(n => n.toFixed(3)).join(',');
+  if (posSet.has(key)) continue;
+  posSet.add(key);
+  const j = new THREE.Mesh(jointGeo, frameMat); j.position.copy(v); frame.add(j);
+}
+rig.add(frame);
+
+// ---- bloom ------------------------------------------------------------
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.4, 0.1);
+composer.addPass(bloom);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+// ---- control panel: live-tweak the shader uniforms -------------------
+const PARAMS = {
+  b: { uni: 'uBounces',   step: 1,    min: 1,   max: 48,   dp: 0 },  // reflection depth
+  r: { uni: 'uRetention', step: 0.03, min: 0.5, max: 0.99, dp: 2 },  // intensity falloff
+  g: { uni: 'uBright',    step: 0.2,  min: 0.3, max: 6,    dp: 1 }   // glow brightness
+};
+function refreshPanel() {
+  for (const k in PARAMS)
+    document.getElementById('v-' + k).textContent = faceMat.uniforms[PARAMS[k].uni].value.toFixed(PARAMS[k].dp);
+}
+document.querySelectorAll('#panel button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const p = PARAMS[btn.dataset.k];
+    let v = faceMat.uniforms[p.uni].value + (+btn.dataset.d) * p.step;
+    faceMat.uniforms[p.uni].value = Math.min(p.max, Math.max(p.min, v));
+    refreshPanel();
+  });
+});
+refreshPanel();
+
+const camLocal = new THREE.Vector3();
+function animate() {
+  requestAnimationFrame(animate);
+  rig.rotation.y += 0.0015;
+  rig.rotation.x += 0.0006;
+
+  rig.updateMatrixWorld(true);
+  faces.worldToLocal(camLocal.copy(camera.position));  // camera in icosa-local space
+  faceMat.uniforms.uCamLocal.value.copy(camLocal);
+
+  controls.update();
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>
