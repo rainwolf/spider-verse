@@ -258,7 +258,7 @@ function refreshPanel() {
   for (const k in PARAMS)
     document.getElementById('v-' + k).textContent = faceMat.uniforms[PARAMS[k].uni].value.toFixed(PARAMS[k].dp);
 }
-document.querySelectorAll('#panel button').forEach(btn => {
+document.querySelectorAll('#panel button[data-k]').forEach(btn => {
   btn.addEventListener('click', () => {
     const p = PARAMS[btn.dataset.k];
     let v = faceMat.uniforms[p.uni].value + (+btn.dataset.d) * p.step;
@@ -290,7 +290,6 @@ let manualPause = false;                                // toggled by the play/p
 function start() {                                      // resume when focused + visible
   if (!running && !manualPause && document.visibilityState === 'visible' && document.hasFocus()) {
     running = true;
-    lastT = 0;                                          // forget the gap so it isn't read as a stutter
     requestAnimationFrame(tick);
   }
 }
