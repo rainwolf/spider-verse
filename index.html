@@ -39,6 +39,7 @@
   <div class="row"><span>depth</span>   <div class="ctl"><button data-k="b" data-d="-1">−</button><b id="v-b">0</b><button data-k="b" data-d="1">+</button></div></div>
   <div class="row"><span>falloff</span> <div class="ctl"><button data-k="r" data-d="-1">−</button><b id="v-r">0</b><button data-k="r" data-d="1">+</button></div></div>
   <div class="row"><span>glow</span>    <div class="ctl"><button data-k="g" data-d="-1">−</button><b id="v-g">0</b><button data-k="g" data-d="1">+</button></div></div>
+  <div class="row"><span>animation</span><div class="ctl"><button id="playToggle" title="pause">⏸</button></div></div>
 </div>
 
 <script type="importmap">
@@ -285,9 +286,11 @@ function tick() {
   requestAnimationFrame(tick);
 }
 
+let manualPause = false;                                // toggled by the play/pause button
 function start() {                                      // resume when focused + visible
-  if (!running && document.visibilityState === 'visible' && document.hasFocus()) {
+  if (!running && !manualPause && document.visibilityState === 'visible' && document.hasFocus()) {
     running = true;
+    lastT = 0;                                          // forget the gap so it isn't read as a stutter
     requestAnimationFrame(tick);
   }
 }
@@ -296,6 +299,14 @@ function stop() { running = false; }                    // pause on blur / hidde
 addEventListener('focus', start);
 addEventListener('blur', stop);
 document.addEventListener('visibilitychange', () => { document.hidden ? stop() : start(); });
+
+const playBtn = document.getElementById('playToggle');
+playBtn.addEventListener('click', () => {
+  manualPause = !manualPause;
+  playBtn.textContent = manualPause ? '▶' : '⏸';
+  playBtn.title = manualPause ? 'resume' : 'pause';
+  manualPause ? stop() : start();
+});
 
 start();
 </script>
